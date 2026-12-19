@@ -5,8 +5,10 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Dashboard Alberi Messina</title>
     
+    <link rel="preconnect" href="https://tiles.openfreemap.org" crossorigin>
+    <link rel="preload" href="alberi.geojson" as="fetch" crossorigin>
     <link href="https://unpkg.com/maplibre-gl@3.6.2/dist/maplibre-gl.css" rel="stylesheet" />
-    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js@4.6.3/dist/chart.umd.min.js"></script>
 
     <style>
         body, html { margin: 0; padding: 0; height: 100%; font-family: 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; overflow: hidden; background: #fdfdfd; }
@@ -68,6 +70,26 @@
 
         .chart-wrapper { position: relative; height: 220px; width: 100%; }
 
+        /* Skeleton: attivo finché body ha la classe "loading" */
+        .loading .skeleton, #map.skeleton {
+            background: linear-gradient(90deg, #e9ecef 25%, #f8f9fa 50%, #e9ecef 75%) 0 0 / 200% 100%;
+            animation: shimmer 1.4s linear infinite;
+        }
+        .loading .skeleton { border-radius: 8px; }
+        .loading .kpi-val { width: 120px; }
+        .loading #legend-content { height: 130px; }
+        .kpi-val { min-height: 1em; }
+        @keyframes shimmer { from { background-position: 200% 0; } to { background-position: 0 0; } }
+        @media (prefers-reduced-motion: reduce) {
+            .loading .skeleton, #map.skeleton { animation: none; }
+        }
+
+        /* Errore di caricamento */
+        .error-box { display: none; padding: 20px; border-radius: 12px; background: #fff5f5; border-left: 6px solid #d63031; color: #2c3e50; font-size: 0.9rem; line-height: 1.5; }
+        .error-box button { display: block; margin-top: 12px; padding: 8px 16px; border: 0; border-radius: 6px; background: #2c3e50; color: white; font: inherit; cursor: pointer; }
+        .error .error-box { display: block; }
+        .error .kpi-box, .error .chart-card, .error .map-legend { display: none; }
+
         /* Footer Fonte Dati */
         .data-source {
             margin-top: auto;
@@ -105,7 +127,7 @@
         .maplibregl-popup-content { padding: 0; border-radius: 8px; overflow: hidden; box-shadow: 0 5px 15px rgba(0,0,0,0.2); }
         .popup-header { background: #2c3e50; color: white; padding: 10px 15px; font-size: 14px; font-weight: bold; }
         .popup-body { padding: 10px 15px; font-size: 13px; line-height: 1.6; }
-        .popup-row { display: flex; justify-content: space-between; border-bottom: 1px solid #eee; padding: 4px 0; }
+        .popup-row { display: flex; justify-content: space-between; gap: 12px; border-bottom: 1px solid #eee; padding: 4px 0; }
         .popup-row:last-child { border-bottom: none; }
         .popup-label { color: #888; font-weight: 500; }
         .popup-val { font-weight: 600; color: #333; text-align: right; }
@@ -115,7 +137,7 @@
         .sidebar::-webkit-scrollbar-thumb { background-color: #ccc; border-radius: 4px; }
     </style>
 </head>
-<body>
+<body class="loading">
 
 <div class="container">
     <div class="sidebar">
@@ -124,41 +146,43 @@
             <p class="subtitle">Dashboard di monitoraggio e rischio</p>
         </div>
 
+        <div class="error-box" role="alert" id="error-box"></div>
+
         <div class="kpi-box">
-            <div class="kpi-val" id="total-trees">-</div>
+            <div class="kpi-val skeleton" id="total-trees"></div>
             <div class="kpi-lbl">Alberi Censiti</div>
         </div>
 
         <div class="chart-card">
             <span class="chart-title">Propensione al Cedimento (CPC)</span>
-            <div class="chart-wrapper">
+            <div class="chart-wrapper skeleton">
                 <canvas id="cpcChart"></canvas>
             </div>
         </div>
 
         <div class="chart-card">
             <span class="chart-title">Stato di Salute (Vigoria)</span>
-            <div class="chart-wrapper">
+            <div class="chart-wrapper skeleton">
                 <canvas id="vigoriaChart"></canvas>
             </div>
         </div>
 
         <div class="chart-card">
             <span class="chart-title">Top 5 Specie più comuni</span>
-            <div class="chart-wrapper">
+            <div class="chart-wrapper skeleton">
                 <canvas id="speciesChart"></canvas>
             </div>
         </div>
 
         <div class="data-source">
-            Fonte dati portale open data del comune di messina dataset <a href="https://dati.comune.messina.it/dataset/alberi-messina" target="_blank">"Alberi Messina"</a>
+            Fonte dati portale open data del comune di messina dataset <a href="https://dati.comune.messina.it/dataset/alberi-messina" target="_blank">"Alberi Messina"</a><span id="data-date"></span>
         </div>
     </div>
 
-    <div id="map">
+    <div id="map" class="skeleton">
         <div class="map-legend" id="dynamic-legend">
             <span class="legend-title">Classe Rischio (CPC)</span>
-            <div id="legend-content">Loading...</div>
+            <div id="legend-content" class="skeleton"></div>
         </div>
     </div>
 </div>
@@ -167,7 +191,10 @@
 
 <script>
     // --- CONFIGURAZIONE ---
-    const GEOJSON_URL = 'https://dati.comune.messina.it/dataset/0a81090b-0a91-488b-b82a-ccd041a0b26b/resource/a30664fd-cfde-4fc3-bc43-3197d1d1b69b/download/alberi-messina.geojson';
+    // Copia locale generata da scripts/update_data.py tramite le API CKAN.
+    // Non chiamare il portale dal browser: nella rete comunale risolve in un IP privato
+    // e Chrome chiede il permesso di accesso alla rete locale.
+    const GEOJSON_URL = 'alberi.geojson';
 
     // Palette colori centralizzata per CPC (chiavi = etichette PULITE)
     const COLOR_PALETTE = {
@@ -180,30 +207,59 @@
     };
 
     // --- LOGICA ---
+    async function loadTrees() {
+        const response = await fetch(GEOJSON_URL);
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        const data = await response.json();
+        data.features.forEach(({ properties }) => {
+            properties.CPC_CLEAN = cleanCpcLabel(properties.CPC);
+        });
+        return data;
+    }
+
     async function initDashboard() {
         try {
-            const response = await fetch(GEOJSON_URL);
-            const data = await response.json();
-            
-            // PRE-PROCESSING: Pulizia etichette CPC in memoria
-            data.features.forEach(feature => {
-                const rawCpc = feature.properties.CPC;
-                feature.properties.CPC_CLEAN = cleanCpcLabel(rawCpc);
-            });
-
-            // Elaborazione statistiche
+            // Mappa di sfondo e dati si caricano in parallelo
+            const map = initMap();
+            const mapReady = new Promise(resolve => map.once('load', resolve));
+            const data = await loadTrees();
             const analytics = processData(data.features);
-            
-            // Aggiornamento Interfaccia
-            updateKPI(data.features.length);
-            renderCharts(analytics);
-            updateMapLegend(analytics.cpc);
-            initMap(data);
 
+            document.body.classList.remove('loading');
+            updateKPI(data.features.length);
+            updateDataDate(data.last_modified);
+            updateMapLegend(analytics.cpc);
+            renderCharts(analytics);
+
+            await mapReady;
+            addTrees(map, data);
         } catch (error) {
             console.error("Errore caricamento:", error);
-            alert("Errore nel caricamento dei dati remoti.");
+            showError();
         }
+    }
+
+    function showError() {
+        document.body.classList.replace('loading', 'error') || document.body.classList.add('error');
+        document.getElementById('map').classList.remove('skeleton');
+        const box = document.getElementById('error-box');
+        box.textContent = 'Non è stato possibile caricare la mappa degli alberi.';
+        const retry = document.createElement('button');
+        retry.textContent = 'Riprova';
+        retry.onclick = () => location.reload();
+        box.append(retry);
+    }
+
+    function updateDataDate(lastModified) {
+        if (!lastModified) return;
+        const date = new Date(lastModified).toLocaleDateString('it-IT', { timeZone: 'Europe/Rome' });
+        document.getElementById('data-date').textContent = `, aggiornato al ${date}`;
+    }
+
+    function escapeHtml(value) {
+        const div = document.createElement('div');
+        div.textContent = value;
+        return div.innerHTML;
     }
 
     // Funzione per rimuovere lettere iniziali e pulire stringhe
@@ -333,82 +389,73 @@
         });
     }
 
-    function initMap(geojsonData) {
+    function initMap() {
         const map = new maplibregl.Map({
             container: 'map',
-            style: {
-                version: 8,
-                sources: {
-                    'carto-voyager': {
-                        type: 'raster',
-                        tiles: ['https://a.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}@2x.png'],
-                        tileSize: 256,
-                        attribution: '&copy; OSM &copy; CARTO'
-                    }
-                },
-                layers: [{ id: 'basemap', type: 'raster', source: 'carto-voyager' }]
-            },
+            style: 'https://tiles.openfreemap.org/styles/positron',
             center: [15.555, 38.193],
             zoom: 13
         });
 
         map.addControl(new maplibregl.NavigationControl(), 'top-right');
+        map.once('load', () => map.getContainer().classList.remove('skeleton'));
+        return map;
+    }
 
-        map.on('load', () => {
-            map.addSource('trees', {
-                type: 'geojson',
-                data: geojsonData
-            });
-
-            // Coloriamo in base a CPC_CLEAN (calcolato in JS)
-            const matchExpr = ['match', ['get', 'CPC_CLEAN']];
-            Object.keys(COLOR_PALETTE).forEach(key => {
-                matchExpr.push(key, COLOR_PALETTE[key]);
-            });
-            matchExpr.push(COLOR_PALETTE['Non Classificato']);
-
-            map.addLayer({
-                id: 'tree-points',
-                type: 'circle',
-                source: 'trees',
-                paint: {
-                    'circle-radius': ['interpolate', ['linear'], ['zoom'], 10, 2, 14, 5, 18, 10],
-                    'circle-color': matchExpr,
-                    'circle-stroke-width': 1,
-                    'circle-stroke-color': '#fff',
-                    'circle-opacity': 0.85
-                }
-            });
-
-            // Popup
-            map.on('click', 'tree-points', (e) => {
-                const props = e.features[0].properties;
-                const cpcClean = props.CPC_CLEAN;
-                let dataRilievo = props.DATA_RILIE || 'N/D';
-                
-                const html = `
-                    <div class="popup-header">
-                        ${props.SPECIE_VL || 'Specie Sconosciuta'}
-                    </div>
-                    <div class="popup-body">
-                        <div class="popup-row"><span class="popup-label">Rischio</span> <span class="popup-val" style="color:${COLOR_PALETTE[cpcClean]}">${cpcClean}</span></div>
-                        <div class="popup-row"><span class="popup-label">Vigoria</span> <span class="popup-val">${props.VIGORIA || 'N/D'}</span></div>
-                        <div class="popup-row"><span class="popup-label">Altezza</span> <span class="popup-val">${props.ALTEZZA || 'N/D'}</span></div>
-                        <div class="popup-row"><span class="popup-label">Diametro</span> <span class="popup-val">${props.DIAMETRO ? props.DIAMETRO + ' cm' : 'N/D'}</span></div>
-                        <div class="popup-row"><span class="popup-label">Data Rilievo</span> <span class="popup-val">${dataRilievo}</span></div>
-                        <div class="popup-row" style="display:block; margin-top:5px;"><span class="popup-label">Luogo:</span><br><span style="color:#333;">${props.LUOGO || 'Non specificato'}</span></div>
-                    </div>
-                `;
-                
-                new maplibregl.Popup({ closeButton: false, maxWidth: '300px' })
-                    .setLngLat(e.lngLat)
-                    .setHTML(html)
-                    .addTo(map);
-            });
-
-            map.on('mouseenter', 'tree-points', () => map.getCanvas().style.cursor = 'pointer');
-            map.on('mouseleave', 'tree-points', () => map.getCanvas().style.cursor = '');
+    function addTrees(map, geojsonData) {
+        map.addSource('trees', {
+            type: 'geojson',
+            data: geojsonData
         });
+
+        // Coloriamo in base a CPC_CLEAN (calcolato in JS)
+        const matchExpr = ['match', ['get', 'CPC_CLEAN']];
+        Object.keys(COLOR_PALETTE).forEach(key => {
+            matchExpr.push(key, COLOR_PALETTE[key]);
+        });
+        matchExpr.push(COLOR_PALETTE['Non Classificato']);
+
+        map.addLayer({
+            id: 'tree-points',
+            type: 'circle',
+            source: 'trees',
+            paint: {
+                'circle-radius': ['interpolate', ['linear'], ['zoom'], 10, 2, 14, 5, 18, 10],
+                'circle-color': matchExpr,
+                'circle-stroke-width': 1,
+                'circle-stroke-color': '#fff',
+                'circle-opacity': 0.85
+            }
+        });
+
+        // Popup
+        map.on('click', 'tree-points', (e) => {
+            const props = e.features[0].properties;
+            const cpcClean = props.CPC_CLEAN;
+            const dataRilievo = props.DATA_RILIE || 'N/D';
+            
+            const html = `
+                <div class="popup-header">
+                    ${escapeHtml(props.SPECIE_VL || 'Specie Sconosciuta')}
+                </div>
+                <div class="popup-body">
+                    <div class="popup-row"><span class="popup-label">Rischio</span> <span class="popup-val" style="color:${COLOR_PALETTE[cpcClean]}">${escapeHtml(cpcClean)}</span></div>
+                    <div class="popup-row"><span class="popup-label">Vigoria</span> <span class="popup-val">${escapeHtml(props.VIGORIA || 'N/D')}</span></div>
+                    <div class="popup-row"><span class="popup-label">Altezza</span> <span class="popup-val">${escapeHtml(props.ALTEZZA || 'N/D')}</span></div>
+                    <div class="popup-row"><span class="popup-label">Diametro</span> <span class="popup-val">${escapeHtml(props.DIAMETRO ? props.DIAMETRO + ' cm' : 'N/D')}</span></div>
+                    <div class="popup-row"><span class="popup-label">Data Rilievo</span> <span class="popup-val">${escapeHtml(dataRilievo)}</span></div>
+                    <div class="popup-row" style="display:block; margin-top:5px;"><span class="popup-label">Luogo:</span><br><span style="color:#333;">${escapeHtml(props.LUOGO || 'Non specificato')}</span></div>
+                </div>
+            `;
+            
+            new maplibregl.Popup({ closeButton: false, maxWidth: '300px' })
+                .setLngLat(e.lngLat)
+                .setHTML(html)
+                .addTo(map);
+        });
+
+        map.on('mouseenter', 'tree-points', () => map.getCanvas().style.cursor = 'pointer');
+        map.on('mouseleave', 'tree-points', () => map.getCanvas().style.cursor = '');
     }
 
     // Avvio
