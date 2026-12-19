@@ -4,6 +4,7 @@
 package_show individua la risorsa GeoJSON corrente, senza URL cablati.
 Il DataStore non è usato perché la tabella non contiene le coordinate.
 """
+import html
 import json
 import urllib.request
 from pathlib import Path
@@ -17,6 +18,11 @@ FIELDS = ["CPC", "VIGORIA", "SPECIE_VL", "ALTEZZA", "DIAMETRO", "DATA_RILIE", "L
 def get_json(url):
     with urllib.request.urlopen(url, timeout=120) as response:
         return json.load(response)
+
+
+def clean(value):
+    # Nel GeoJSON di origine gli apostrofi sono scritti come &#39;
+    return html.unescape(value) if isinstance(value, str) else value
 
 
 def main():
@@ -40,7 +46,7 @@ def main():
         lon, lat = f["geometry"]["coordinates"][:2]
         features.append({
             "type": "Feature",
-            "properties": {k: f["properties"][k] for k in FIELDS},
+            "properties": {k: clean(f["properties"][k]) for k in FIELDS},
             # 6 decimali = circa 10 cm
             "geometry": {"type": "Point", "coordinates": [round(lon, 6), round(lat, 6)]},
         })
