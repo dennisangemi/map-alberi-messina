@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Dashboard Alberi Messina</title>
-    
+
     <link rel="preconnect" href="https://tiles.openfreemap.org" crossorigin>
     <link rel="preload" href="alberi.geojson" as="fetch" crossorigin>
     <link href="https://unpkg.com/maplibre-gl@3.6.2/dist/maplibre-gl.css" rel="stylesheet" />
@@ -12,9 +12,9 @@
 
     <style>
         body, html { margin: 0; padding: 0; height: 100%; font-family: 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; overflow: hidden; background: #fdfdfd; }
-        
+
         .container { display: flex; height: 100vh; width: 100vw; }
-        
+
         /* --- SIDEBAR --- */
         .sidebar {
             width: 380px;
@@ -34,7 +34,7 @@
         .header { margin-bottom: 5px; }
         h1 { font-size: 1.8rem; color: #2c3e50; margin: 0 0 5px 0; font-weight: 700; letter-spacing: -0.5px; }
         p.subtitle { font-size: 0.95rem; color: #7f8c8d; margin: 0; font-weight: 400; }
-        
+
         /* KPI Box */
         .kpi-box {
             background: linear-gradient(135deg, #fdfbfb 0%, #ebedee 100%);
@@ -57,7 +57,7 @@
             box-shadow: 0 4px 12px rgba(0,0,0,0.06);
             border: 1px solid #f0f0f0;
         }
-        
+
         .chart-title {
             font-size: 1rem;
             font-weight: 600;
@@ -131,7 +131,7 @@
         .popup-row:last-child { border-bottom: none; }
         .popup-label { color: #888; font-weight: 500; }
         .popup-val { font-weight: 600; color: #333; text-align: right; }
-        
+
         /* Scrollbar Sidebar */
         .sidebar::-webkit-scrollbar { width: 6px; }
         .sidebar::-webkit-scrollbar-thumb { background-color: #ccc; border-radius: 4px; }
@@ -191,12 +191,12 @@
 
 <script>
     // --- CONFIGURAZIONE ---
-    // Copia locale generata da scripts/update_data.py tramite le API CKAN.
+    // Copia locale generata da scripts/update_data.py dal DataStore CKAN.
     // Non chiamare il portale dal browser: nella rete comunale risolve in un IP privato
     // e Chrome chiede il permesso di accesso alla rete locale.
     const GEOJSON_URL = 'alberi.geojson';
 
-    // Palette colori centralizzata per CPC (chiavi = etichette PULITE)
+    // Classi di propensione al cedimento (CPC), dalla più grave
     const COLOR_PALETTE = {
         'Estrema': '#d63031',       // Rosso scuro
         'Elevata': '#e17055',       // Rosso arancio
@@ -212,7 +212,7 @@
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
         const data = await response.json();
         data.features.forEach(({ properties }) => {
-            properties.CPC_CLEAN = cleanCpcLabel(properties.CPC);
+            properties.cpc = cleanCpcLabel(properties.classe_propensione_cedimento);
         });
         return data;
     }
@@ -240,7 +240,8 @@
     }
 
     function showError() {
-        document.body.classList.replace('loading', 'error') || document.body.classList.add('error');
+        document.body.classList.remove('loading');
+        document.body.classList.add('error');
         document.getElementById('map').classList.remove('skeleton');
         const box = document.getElementById('error-box');
         box.textContent = 'Non è stato possibile caricare la mappa degli alberi.';
@@ -262,39 +263,30 @@
         return div.innerHTML;
     }
 
-    // Funzione per rimuovere lettere iniziali e pulire stringhe
+    // "C/D - elevata" diventa "Elevata"; valori vuoti o imprevisti "Non Classificato"
     function cleanCpcLabel(rawLabel) {
-        if (!rawLabel || rawLabel.trim() === "") return "Non Classificato";
-        
-        // Rimuove pattern tipo "A - ", "C/D - " all'inizio
-        let cleaned = rawLabel.replace(/^[A-Z\/]+\s*-\s*/i, '').trim();
-        
-        // Capitalizza
-        if (cleaned.length > 0) {
-            cleaned = cleaned.charAt(0).toUpperCase() + cleaned.slice(1);
-        } else {
-            return "Non Classificato";
-        }
-        return cleaned;
+        const label = (rawLabel || '').replace(/^[A-Z\/]+\s*-\s*/i, '').trim();
+        const capitalized = label.charAt(0).toUpperCase() + label.slice(1);
+        return capitalized in COLOR_PALETTE ? capitalized : 'Non Classificato';
+    }
+
+    function countBy(features, getValue) {
+        const counts = {};
+        features.forEach(({ properties }) => {
+            const value = getValue(properties);
+            counts[value] = (counts[value] || 0) + 1;
+        });
+        return counts;
     }
 
     function processData(features) {
-        const counts = { cpc: {}, vigoria: {}, specie: {} };
-
-        features.forEach(f => {
-            const p = f.properties;
-
-            // Usa l'etichetta pulita (CPC_CLEAN)
-            const cpc = p.CPC_CLEAN;
-            counts.cpc[cpc] = (counts.cpc[cpc] || 0) + 1;
-
-            const vig = p.VIGORIA ? p.VIGORIA.trim() : "Non Specificato";
-            counts.vigoria[vig] = (counts.vigoria[vig] || 0) + 1;
-
-            const sp = p.SPECIE_VL ? p.SPECIE_VL.trim() : "Sconosciuta";
-            counts.specie[sp] = (counts.specie[sp] || 0) + 1;
-        });
-        return counts;
+        const cpc = countBy(features, p => p.cpc);
+        return {
+            // Stesso ordine della palette in grafico e legenda
+            cpc: Object.fromEntries(Object.keys(COLOR_PALETTE).filter(k => cpc[k]).map(k => [k, cpc[k]])),
+            vigoria: countBy(features, p => p.vigoria || 'Non Specificato'),
+            specie: countBy(features, p => p.specie_volgare || 'Sconosciuta')
+        };
     }
 
     function updateKPI(total) {
@@ -302,28 +294,16 @@
     }
 
     function updateMapLegend(cpcCounts) {
-        const legendContainer = document.getElementById('legend-content');
-        legendContainer.innerHTML = ''; 
-
-        const priorityOrder = ['Estrema', 'Elevata', 'Moderata', 'Bassa', 'Trascurabile', 'Non Classificato'];
-        const availableClasses = Object.keys(cpcCounts);
-        
-        availableClasses.sort((a, b) => priorityOrder.indexOf(a) - priorityOrder.indexOf(b));
-
-        availableClasses.forEach(label => {
-            const color = COLOR_PALETTE[label] || COLOR_PALETTE['Non Classificato'];
-            const div = document.createElement('div');
-            div.className = 'legend-item';
-            div.innerHTML = `<span class="dot" style="background:${color}"></span>${label}`;
-            legendContainer.appendChild(div);
-        });
+        document.getElementById('legend-content').innerHTML = Object.keys(cpcCounts)
+            .map(label => `<div class="legend-item"><span class="dot" style="background:${COLOR_PALETTE[label]}"></span>${label}</div>`)
+            .join('');
     }
 
     function renderCharts(counts) {
         // --- Grafico CPC (Donut) ---
         const cpcLabels = Object.keys(counts.cpc);
         const cpcData = Object.values(counts.cpc);
-        const cpcColors = cpcLabels.map(label => COLOR_PALETTE[label] || COLOR_PALETTE['Non Classificato']);
+        const cpcColors = cpcLabels.map(label => COLOR_PALETTE[label]);
 
         new Chart(document.getElementById('cpcChart'), {
             type: 'doughnut',
@@ -408,12 +388,7 @@
             data: geojsonData
         });
 
-        // Coloriamo in base a CPC_CLEAN (calcolato in JS)
-        const matchExpr = ['match', ['get', 'CPC_CLEAN']];
-        Object.keys(COLOR_PALETTE).forEach(key => {
-            matchExpr.push(key, COLOR_PALETTE[key]);
-        });
-        matchExpr.push(COLOR_PALETTE['Non Classificato']);
+        const colorByCpc = ['match', ['get', 'cpc'], ...Object.entries(COLOR_PALETTE).flat(), COLOR_PALETTE['Non Classificato']];
 
         map.addLayer({
             id: 'tree-points',
@@ -421,7 +396,7 @@
             source: 'trees',
             paint: {
                 'circle-radius': ['interpolate', ['linear'], ['zoom'], 10, 2, 14, 5, 18, 10],
-                'circle-color': matchExpr,
+                'circle-color': colorByCpc,
                 'circle-stroke-width': 1,
                 'circle-stroke-color': '#fff',
                 'circle-opacity': 0.85
@@ -431,23 +406,22 @@
         // Popup
         map.on('click', 'tree-points', (e) => {
             const props = e.features[0].properties;
-            const cpcClean = props.CPC_CLEAN;
-            const dataRilievo = props.DATA_RILIE || 'N/D';
-            
+            const dataRilievo = props.data_rilievo ? props.data_rilievo.slice(0, 10).split('-').reverse().join('/') : 'N/D';
+
             const html = `
                 <div class="popup-header">
-                    ${escapeHtml(props.SPECIE_VL || 'Specie Sconosciuta')}
+                    ${escapeHtml(props.specie_volgare || 'Specie Sconosciuta')}
                 </div>
                 <div class="popup-body">
-                    <div class="popup-row"><span class="popup-label">Rischio</span> <span class="popup-val" style="color:${COLOR_PALETTE[cpcClean]}">${escapeHtml(cpcClean)}</span></div>
-                    <div class="popup-row"><span class="popup-label">Vigoria</span> <span class="popup-val">${escapeHtml(props.VIGORIA || 'N/D')}</span></div>
-                    <div class="popup-row"><span class="popup-label">Altezza</span> <span class="popup-val">${escapeHtml(props.ALTEZZA || 'N/D')}</span></div>
-                    <div class="popup-row"><span class="popup-label">Diametro</span> <span class="popup-val">${escapeHtml(props.DIAMETRO ? props.DIAMETRO + ' cm' : 'N/D')}</span></div>
+                    <div class="popup-row"><span class="popup-label">Rischio</span> <span class="popup-val" style="color:${COLOR_PALETTE[props.cpc]}">${props.cpc}</span></div>
+                    <div class="popup-row"><span class="popup-label">Vigoria</span> <span class="popup-val">${escapeHtml(props.vigoria || 'N/D')}</span></div>
+                    <div class="popup-row"><span class="popup-label">Altezza</span> <span class="popup-val">${escapeHtml(props.altezza || 'N/D')}</span></div>
+                    <div class="popup-row"><span class="popup-label">Diametro</span> <span class="popup-val">${escapeHtml(props.diametro_cm ? props.diametro_cm + ' cm' : 'N/D')}</span></div>
                     <div class="popup-row"><span class="popup-label">Data Rilievo</span> <span class="popup-val">${escapeHtml(dataRilievo)}</span></div>
-                    <div class="popup-row" style="display:block; margin-top:5px;"><span class="popup-label">Luogo:</span><br><span style="color:#333;">${escapeHtml(props.LUOGO || 'Non specificato')}</span></div>
+                    <div class="popup-row" style="display:block; margin-top:5px;"><span class="popup-label">Luogo:</span><br><span style="color:#333;">${escapeHtml(props.luogo || 'Non specificato')}</span></div>
                 </div>
             `;
-            
+
             new maplibregl.Popup({ closeButton: false, maxWidth: '300px' })
                 .setLngLat(e.lngLat)
                 .setHTML(html)

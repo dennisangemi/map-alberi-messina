@@ -1,66 +1,70 @@
 #!/usr/bin/env python3
-"""Genera alberi.geojson (solo i campi usati dalla mappa) dal portale CKAN.
-
-package_show individua la risorsa GeoJSON corrente, senza URL cablati.
-Il DataStore non è usato perché la tabella non contiene le coordinate.
-"""
+"""Genera alberi.geojson dal DataStore CKAN, con i soli campi usati dalla mappa."""
 import html
 import json
-import urllib.request
 from pathlib import Path
+from urllib.parse import urlencode
+from urllib.request import urlopen
 
 API = "https://dati.comune.messina.it/api/3/action"
-DATASET = "alberi-messina"
+RESOURCE_ID = "8acd50ac-28c6-4f9b-950d-ffdb4ce8d5ef"
 OUT = Path(__file__).resolve().parent.parent / "alberi.geojson"
-FIELDS = ["CPC", "VIGORIA", "SPECIE_VL", "ALTEZZA", "DIAMETRO", "DATA_RILIE", "LUOGO"]
+FIELDS = [
+    "classe_propensione_cedimento",
+    "vigoria",
+    "specie_volgare",
+    "altezza",
+    "diametro_cm",
+    "data_rilievo",
+    "luogo",
+]
+LIMIT = 32000  # massimo di righe per richiesta previsto da CKAN
 
 
-def get_json(url):
-    with urllib.request.urlopen(url, timeout=120) as response:
-        return json.load(response)
+def call(action, **params):
+    # Un campo inesistente o un errore CKAN risponde con HTTP 4xx: urlopen solleva l'eccezione
+    with urlopen(f"{API}/{action}?{urlencode(params)}", timeout=120) as response:
+        return json.load(response)["result"]
 
 
 def clean(value):
-    # Nel GeoJSON di origine gli apostrofi sono scritti come &#39;
-    return html.unescape(value) if isinstance(value, str) else value
+    # Il dataset contiene qualche entità HTML (&#39;) e celle vuote come ""
+    return html.unescape(value) or None if isinstance(value, str) else value
+
+
+def to_feature(record):
+    return {
+        "type": "Feature",
+        "properties": {field: clean(record[field]) for field in FIELDS},
+        # 6 decimali = circa 10 cm
+        "geometry": {
+            "type": "Point",
+            "coordinates": [round(record["lon"], 6), round(record["lat"], 6)],
+        },
+    }
 
 
 def main():
-    package = get_json(f"{API}/package_show?id={DATASET}")
-    if not package["success"]:
-        raise SystemExit(f"Errore CKAN: {package.get('error')}")
-
-    resource = next(
-        (r for r in package["result"]["resources"] if r["format"].lower() == "geojson"), None
+    resource = call("resource_show", id=RESOURCE_ID)
+    result = call(
+        "datastore_search",
+        resource_id=RESOURCE_ID,
+        fields=",".join([*FIELDS, "lat", "lon"]),
+        sort="_id",
+        limit=LIMIT,
     )
-    if resource is None:
-        raise SystemExit("Nessuna risorsa GeoJSON nel dataset")
-
-    features = []
-    for f in get_json(resource["url"])["features"]:
-        if not f["geometry"]:
-            continue
-        missing = [k for k in FIELDS if k not in f["properties"]]
-        if missing:
-            raise SystemExit(f"Campi mancanti nella sorgente: {missing}")
-        lon, lat = f["geometry"]["coordinates"][:2]
-        features.append({
-            "type": "Feature",
-            "properties": {k: clean(f["properties"][k]) for k in FIELDS},
-            # 6 decimali = circa 10 cm
-            "geometry": {"type": "Point", "coordinates": [round(lon, 6), round(lat, 6)]},
-        })
-    if not features:
-        raise SystemExit("Sorgente vuota: mantengo i dati esistenti")
+    records = result["records"]
+    if not records or len(records) != result["total"]:
+        raise SystemExit(f"Dati incompleti: {len(records)} righe su {result['total']}")
 
     data = {
         "type": "FeatureCollection",
         # CKAN restituisce date UTC senza indicare il fuso
-        "last_modified": (resource.get("last_modified") or resource["created"]) + "Z",
-        "features": features,
+        "last_modified": resource["last_modified"] + "Z",
+        "features": [to_feature(record) for record in records],
     }
     OUT.write_text(json.dumps(data, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
-    print(f"{len(features)} alberi, {OUT.stat().st_size / 1024:.0f} KB")
+    print(f"{len(records)} alberi, {OUT.stat().st_size / 1024:.0f} KB")
 
 
 if __name__ == "__main__":
