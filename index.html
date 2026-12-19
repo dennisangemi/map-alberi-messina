@@ -6,7 +6,7 @@
     <title>Dashboard Alberi Messina</title>
 
     <link rel="preconnect" href="https://tiles.openfreemap.org" crossorigin>
-    <link rel="preload" href="alberi.geojson" as="fetch" crossorigin>
+    <link rel="preconnect" href="https://dati.comune.messina.it" crossorigin>
     <link href="https://unpkg.com/maplibre-gl@3.6.2/dist/maplibre-gl.css" rel="stylesheet" />
     <script src="https://cdn.jsdelivr.net/npm/chart.js@4.6.3/dist/chart.umd.min.js"></script>
 
@@ -191,10 +191,12 @@
 
 <script>
     // --- CONFIGURAZIONE ---
-    // Copia locale generata da scripts/update_data.py dal DataStore CKAN.
-    // Non chiamare il portale dal browser: nella rete comunale risolve in un IP privato
-    // e Chrome chiede il permesso di accesso alla rete locale.
-    const GEOJSON_URL = 'alberi.geojson';
+    const CKAN_API = 'https://dati.comune.messina.it/api/3/action';
+    const RESOURCE_ID = '8acd50ac-28c6-4f9b-950d-ffdb4ce8d5ef';
+    const FIELDS = [
+        'classe_propensione_cedimento', 'vigoria', 'specie_volgare', 'altezza',
+        'diametro_cm', 'data_rilievo', 'luogo', 'lat', 'lon'
+    ];
 
     // Classi di propensione al cedimento (CPC), dalla più grave
     const COLOR_PALETTE = {
@@ -207,27 +209,40 @@
     };
 
     // --- LOGICA ---
+    async function callCkan(action, params) {
+        const response = await fetch(`${CKAN_API}/${action}?${new URLSearchParams(params)}`);
+        if (!response.ok) throw new Error(`CKAN ${action}: HTTP ${response.status}`);
+        return (await response.json()).result;
+    }
+
     async function loadTrees() {
-        const response = await fetch(GEOJSON_URL);
-        if (!response.ok) throw new Error(`HTTP ${response.status}`);
-        const data = await response.json();
-        data.features.forEach(({ properties }) => {
-            properties.cpc = cleanCpcLabel(properties.classe_propensione_cedimento);
+        const { records, fields, total } = await callCkan('datastore_search', {
+            resource_id: RESOURCE_ID,
+            fields: FIELDS.join(','),
+            records_format: 'lists', // non ripete i nomi dei campi a ogni riga
+            limit: 32000             // massimo di CKAN; il valore predefinito è 100
         });
-        return data;
+        if (!total || records.length < total) throw new Error(`Dati incompleti: ${records.length} righe su ${total}`);
+
+        const features = records.map(row => {
+            const { lat, lon, ...properties } = Object.fromEntries(fields.map(({ id }, i) => [id, row[i]]));
+            properties.cpc = cleanCpcLabel(properties.classe_propensione_cedimento);
+            return { type: 'Feature', properties, geometry: { type: 'Point', coordinates: [lon, lat] } };
+        });
+        return { type: 'FeatureCollection', features };
     }
 
     async function initDashboard() {
         try {
             // Mappa di sfondo e dati si caricano in parallelo
             const map = initMap();
+            showLastUpdate();
             const mapReady = new Promise(resolve => map.once('load', resolve));
             const data = await loadTrees();
             const analytics = processData(data.features);
 
             document.body.classList.remove('loading');
             updateKPI(data.features.length);
-            updateDataDate(data.last_modified);
             updateMapLegend(analytics.cpc);
             renderCharts(analytics);
 
@@ -244,17 +259,23 @@
         document.body.classList.add('error');
         document.getElementById('map').classList.remove('skeleton');
         const box = document.getElementById('error-box');
-        box.textContent = 'Non è stato possibile caricare la mappa degli alberi.';
+        box.textContent = 'Non è stato possibile caricare i dati degli alberi. Se il browser chiede di accedere alla rete locale, consenti l\'accesso e riprova.';
         const retry = document.createElement('button');
         retry.textContent = 'Riprova';
         retry.onclick = () => location.reload();
         box.append(retry);
     }
 
-    function updateDataDate(lastModified) {
-        if (!lastModified) return;
-        const date = new Date(lastModified).toLocaleDateString('it-IT', { timeZone: 'Europe/Rome' });
-        document.getElementById('data-date').textContent = `, aggiornato al ${date}`;
+    // Informazione accessoria: se manca, la dashboard funziona comunque
+    async function showLastUpdate() {
+        try {
+            const { last_modified } = await callCkan('resource_show', { id: RESOURCE_ID });
+            // CKAN restituisce date UTC senza indicare il fuso
+            const date = new Date(`${last_modified}Z`).toLocaleDateString('it-IT', { timeZone: 'Europe/Rome' });
+            document.getElementById('data-date').textContent = `, aggiornato al ${date}`;
+        } catch (error) {
+            console.warn("Data di aggiornamento non disponibile:", error);
+        }
     }
 
     function escapeHtml(value) {

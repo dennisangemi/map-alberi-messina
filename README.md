@@ -10,15 +10,11 @@ Demo per intervento a conferenza "Idee aperte: come la condivisione sta cambiand
 
 ## Dati
 
-La fonte è il dataset [Alberi Messina](https://dati.comune.messina.it/dataset/alberi-messina) del portale open data comunale. La pagina legge `alberi.geojson`, una copia con i soli campi usati dalla mappa, ricavata dal DataStore CKAN.
+La pagina interroga in diretta il DataStore CKAN del dataset [Alberi Messina](https://dati.comune.messina.it/dataset/alberi-messina), chiedendo solo le colonne che usa. Quando la risorsa CSV viene aggiornata sul portale, la mappa si aggiorna da sola.
 
-Il browser non interroga direttamente il portale perché dalla rete comunale `dati.comune.messina.it` risolve in un IP privato e Chrome chiede il permesso di accesso alla rete locale.
+I nomi delle colonne sono elencati in `FIELDS` dentro `index.html`: se cambiano sul portale vanno aggiornati anche lì.
 
-Quando il dataset cambia, rigenera la copia e fai commit e push:
-
-```
-python3 scripts/update_data.py
-```
+Dalla rete comunale `dati.comune.messina.it` risolve in un IP privato, quindi Chrome chiede il permesso di accesso alla rete locale: va consentito per vedere gli alberi. Dalle altre reti non succede.
 
 ## Sviluppo
 
